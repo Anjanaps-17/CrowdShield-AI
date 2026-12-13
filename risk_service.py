@@ -60,6 +60,10 @@ CAMERA_CONFIG = {
 # with config_source = "default" so the caller knows it is an assumption.
 DEFAULT_CONFIG = {"area_m2": 50, "zone_type": "open_area"}
 
+# Temporal smoothing: an alert fires only after this many consecutive
+# readings classified High, so one noisy reading cannot trigger it.
+ALERT_STREAK = 3
+
 
 # ----------------------------------------------------------------------
 # Model loading (once)
@@ -140,6 +144,34 @@ def _error(camera_id, message):
     return {"camera_id": camera_id, "status": "error", "message": message}
 
 
+# Per-camera memory of the High streak. It lives in this process only:
+# it resets when the server restarts, and each worker process has its own.
+_camera_state = {}
+
+
+def reset_camera_state(camera_id=None):
+    """Clear the streak memory for one camera, or for all cameras."""
+    if camera_id is None:
+        _camera_state.clear()
+    else:
+        _camera_state.pop(camera_id, None)
+
+
+def _update_streak(camera_id, when, risk):
+    """
+    Count consecutive High readings for a camera. A reading with the same
+    or an older timestamp than the last one is a repeat, so it does not
+    change the streak.
+    """
+    state = _camera_state.setdefault(camera_id, {"streak": 0, "last_time": None})
+    last = state["last_time"]
+    if last is not None and when <= last:
+        return state["streak"]
+    state["streak"] = state["streak"] + 1 if risk == "High" else 0
+    state["last_time"] = when
+    return state["streak"]
+
+
 # ----------------------------------------------------------------------
 # Main entry point
 # ----------------------------------------------------------------------
@@ -189,6 +221,13 @@ def predict_crowd_risk(input_data):
             prev_density = current_density
         density_change = _clip_change(current_density - prev_density)
 
+        # density change per minute (people/m2 per minute)
+        if len(series) >= 2:
+            gap_minutes = (series[-1][0] - series[-2][0]).total_seconds() / 60.0
+            change_per_min = (current_density - prev_density) / gap_minutes if gap_minutes > 0 else 0.0
+        else:
+            change_per_min = 0.0
+
         # forecast
         predicted_count, slope = _forecast_count(series, current_count, HORIZON_MINUTES)
         predicted_density = calculate_density(predicted_count, area_m2)
@@ -203,6 +242,9 @@ def predict_crowd_risk(input_data):
             model, feature_cols, int(round(predicted_count)), area_m2, predicted_change, zone_type
         )
 
+        high_streak = _update_streak(camera_id, series[-1][0], current_risk)
+        alert = high_streak >= ALERT_STREAK
+
         return {
             "camera_id": camera_id,
             "status": "success",
@@ -213,6 +255,13 @@ def predict_crowd_risk(input_data):
             "density": current_density,
             "predicted_density": predicted_density,
             "trend_per_minute": round(slope, 2),
+            "density_change_per_min": round(change_per_min, 3),
+            "high_streak": high_streak,
+            "alert": alert,
+            "alert_message": (
+                f"Sustained high crowd risk on {camera_id} "
+                f"({high_streak} consecutive High readings)" if alert else None
+            ),
             "zone_type": zone_type,
             "area_m2": area_m2,
             "config_source": config_source,
