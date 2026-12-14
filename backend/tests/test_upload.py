@@ -1,5 +1,4 @@
-﻿
-import io
+﻿import io
 from unittest.mock import patch
 
 from werkzeug.datastructures import FileStorage
@@ -49,15 +48,24 @@ def test_upload_with_unsupported_extension():
     assert response.get_json()["error"] == "Unsupported video format"
 
 
+@patch("app.routes.upload.Thread")
+@patch("app.routes.upload.convert_video_for_browser")
 @patch("app.routes.upload.process_video")
 @patch("app.routes.upload.process_uploaded_video")
-def test_upload_accepts_mp4_extension(mock_upload, mock_process):
+def test_upload_accepts_mp4_extension(
+    mock_upload,
+    mock_process,
+    mock_convert,
+    mock_thread,
+):
     client = setup_client()
 
-    mock_upload.return_value = {"file_path": "fake_video.mp4"}
-    mock_process.return_value = {
-        "status": "success",
-        "crowd_count": 10,
+    mock_upload.return_value = {
+        "filename": "abc123.mp4",
+        "original_filename": "sample.mp4",
+        "file_path": "fake_video.mp4",
+        "playback_path": "fake_video_playback.mp4",
+        "playback_filename": "fake_video_playback.mp4",
     }
 
     response = client.post(
@@ -66,13 +74,25 @@ def test_upload_accepts_mp4_extension(mock_upload, mock_process):
         content_type="multipart/form-data",
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 202
 
     data = response.get_json()
-    assert data["ai_result"]["status"] == "success"
+
+    assert data["message"] == (
+        "Video uploaded successfully. AI processing started."
+    )
+    assert data["job_id"]
+    assert data["filename"] == "abc123.mp4"
+    assert data["original_filename"] == "sample.mp4"
+    assert data["original_video_url"] == "/videos/abc123.mp4"
+    assert data["status"] == "Processing"
 
     mock_upload.assert_called_once()
-    mock_process.assert_called_once_with("fake_video.mp4")
+    mock_thread.assert_called_once()
+    mock_thread.return_value.start.assert_called_once()
+
+    mock_process.assert_not_called()
+    mock_convert.assert_not_called()
 
 
 def test_upload_service_rejects_invalid_filename():
@@ -160,27 +180,28 @@ def test_upload_save_failure_returns_json_error(mock_upload):
     )
 
 
+@patch("app.routes.upload.update_video_job")
 @patch("app.routes.upload.process_video")
-@patch("app.routes.upload.process_uploaded_video")
-def test_ai_processing_failure_returns_json_error(
-    mock_upload,
+def test_ai_processing_failure_updates_job_status(
     mock_process,
+    mock_update,
 ):
-    client = setup_client()
-    mock_upload.return_value = {"file_path": "fake_video.mp4"}
+    from app.routes.upload import process_video_in_background
+
     mock_process.side_effect = RuntimeError("AI processing failed")
 
-    response = client.post(
-        "/upload-video",
-        data={"video": (io.BytesIO(b"fake video"), "sample.mp4")},
-        content_type="multipart/form-data",
+    process_video_in_background(
+        "test-job-123",
+        "fake_video.mp4",
+        "fake_video_playback.mp4",
     )
 
-    assert response.status_code == 500
-    assert response.is_json
-    assert response.get_json()["error"] == (
-        "Video uploaded, but AI processing failed"
-    )
-
-    mock_upload.assert_called_once()
+    assert mock_process.call_count == 1
     mock_process.assert_called_once_with("fake_video.mp4")
+
+    # The background worker should mark the job as failed.
+    final_update = mock_update.call_args
+
+    assert final_update.args[0] == "test-job-123"
+    assert final_update.kwargs["status"] == "Failed"
+    assert final_update.kwargs["error"] == "AI processing failed"

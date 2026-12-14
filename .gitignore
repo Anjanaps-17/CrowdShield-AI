@@ -20,3 +20,16 @@ dataset/
 # OS files
 .DS_Store
 Thumbs.db
+# Local Python virtual environments
+.venv/
+backend/.venv/
+
+
+# Temporary and backup files
+backend/debug/
+*.backup
+*_before_video.py
+CrowdShield-AI-feature-ann-mary/
+
+# Include the required YOLO model
+!backend/models/best.pt

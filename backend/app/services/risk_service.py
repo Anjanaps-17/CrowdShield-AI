@@ -1,21 +1,35 @@
+
 def get_risk_level(density="Medium"):
-    if density == "Low":
-        risk_level = "Low"
-        confidence = 90
-        reason = "Low crowd density detected"
+    """
+    Map a known density category to a provisional risk category.
 
-    elif density == "Medium":
-        risk_level = "Medium"
-        confidence = 87
-        reason = "Moderate crowd density detected"
+    The current confidence values are placeholders, not measured
+    model probabilities. Validate the mapping after model training.
+    """
+    density_to_risk = {
+        "Low": {
+            "risk_level": "Low",
+            "confidence": 90,
+            "reason": "Low crowd density detected",
+        },
+        "Medium": {
+            "risk_level": "Medium",
+            "confidence": 87,
+            "reason": "Moderate crowd density detected",
+        },
+        "High": {
+            "risk_level": "High",
+            "confidence": 92,
+            "reason": "High crowd density detected",
+        },
+    }
 
-    else:
-        risk_level = "High"
-        confidence = 92
-        reason = "High crowd density detected"
+    if density not in density_to_risk:
+        raise ValueError(
+            f"Unsupported density category: {density!r}"
+        )
 
     return {
-        "risk_level": risk_level,
-        "confidence": confidence,
-        "reason": reason
+        **density_to_risk[density],
+        "confidence_type": "placeholder",
     }
